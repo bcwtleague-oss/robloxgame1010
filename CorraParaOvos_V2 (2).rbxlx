@@ -1,0 +1,619 @@
+<roblox version="4"><Item class="ReplicatedStorage"><Properties><string name="Name">ReplicatedStorage</string></Properties><Item class="ModuleScript"><Properties><string name="Name">Config</string><ProtectedString name="Source">local C = {}
+C.Admins = {0}
+C.AdminName = "Tuzz"
+local names = {"Campo","Deserto","Gelo","Selva","Vulcao","Oceano","Cristal","Doces","Neon","Sombras","Ceu","Cosmos"}
+local reqs = {0,100,600,3e3,2e4,1.5e5,1e6,1e7,1e8,2e9,1e11,1e13}
+local animals = {"Coelho","Lagarto","Pinguim","Sapo","Salamandra","Polvo","Raposa","Urso","Gato","Corvo","Grifo","Dragao"}
+C.Rarities = {{n="Comum",w=70,m=1},{n="Raro",w=22,m=3},{n="Lendario",w=7,m=10},{n="Secreto",w=1,m=50},{n="Guardiao",w=0,m=120}}
+C.Arenas, C.Pets = {}, {}
+for i, n in ipairs(names) do
+	C.Arenas[i] = {name=n, req=reqs[i], color=Color3.fromHSV((i*0.083+0.2)%1, 0.6, 0.85)}
+	for r, rar in ipairs(C.Rarities) do
+		local id = (i-1)*4+r
+		C.Pets[id] = {id=id, arena=i, rarity=r, name=animals[i].." "..({"Filhote","Veloz","Real","Oculto"})[r], income=math.floor(12^(i-1)*rar.m)}
+	end
+end
+C.Guardians = {"Brutus","Sahir","Nevasco","Cipo","Magmar","Abissal","Prisma","Caramelo","Voltz","Umbra","Aurion","Zenith"}
+for i, g in ipairs(C.Guardians) do
+	C.Pets[48+i] = {id=48+i, arena=i, rarity=5, name="Mini "..g, income=math.floor(12^(i-1)*120)}
+end
+C.Mutations = {}
+local m = {{"Dourado",255,200,40,2},{"Diamante",120,230,255,3},{"Rubi",230,30,60,4},{"Esmeralda",30,210,100,5},{"Toxico",150,255,0,6},{"Congelado",200,240,255,7},{"Flamejante",255,100,0,8},{"Eletrico",255,255,80,10},{"Sombrio",40,20,60,12},{"Arco-iris",255,100,220,15},{"Galactico",90,50,200,20},{"Divino",255,250,220,30}}
+for i, v in ipairs(m) do
+	C.Mutations[i] = {name=v[1], color=Color3.fromRGB(v[2],v[3],v[4]), mult=v[5], chance=0.06/v[5]}
+end
+function C.fmt(n)
+	local s = {"","K","M","B","T","Qa","Qi"}
+	local i = 1
+	while n &gt;= 1000 and i &lt; #s do n = n/1000 i = i+1 end
+	return (i == 1 and tostring(math.floor(n)) or string.format("%.1f", n))..s[i]
+end
+function C.model(id, mut)
+	local p = C.Pets[id]
+	local mu = C.Mutations[mut]
+	local color = mu and mu.color or C.Arenas[p.arena].color
+	local model = Instance.new("Model")
+	local function ball(size, pos, col)
+		local b = Instance.new("Part")
+		b.Shape = Enum.PartType.Ball
+		b.Size = Vector3.one*size
+		b.Position = pos
+		b.Color = col
+		b.Anchored = true
+		b.CanCollide = false
+		b.Material = mu and Enum.Material.Neon or Enum.Material.SmoothPlastic
+		b.Parent = model
+		return b
+	end
+	local body = ball(3, Vector3.zero, color)
+	ball(2.2, Vector3.new(0,2,-0.4), color)
+	for _, x in ipairs({-0.5,0.5}) do
+		ball(0.4, Vector3.new(x,2.3,-1.4), Color3.new(0,0,0))
+		ball(0.5+p.rarity*0.25, Vector3.new(x*1.6,3.2,-0.3), color)
+	end
+	if mu then Instance.new("Sparkles", body).SparkleColor = color end
+	model.PrimaryPart = body
+	return model
+end
+return C
+</ProtectedString></Properties></Item></Item><Item class="ServerScriptService"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script"><Properties><string name="Name">Jogo</string><ProtectedString name="Source">local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local DSS = game:GetService("DataStoreService")
+local MS = game:GetService("MessagingService")
+local TS = game:GetService("TweenService")
+local C = require(RS:WaitForChild("Config"))
+local remote = Instance.new("RemoteEvent", RS)
+remote.Name = "Net"
+local data, bases, carrying, loaded = {}, {}, {}, {}
+local slowed = {}
+local luck, moneyMult, eventName, eventEnd = 1, 1, "", 0
+local okStore, store = pcall(function() return DSS:GetDataStore("CorraOvos_v1") end)
+
+local function part(size, pos, color, parent)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.Size = size
+	p.Position = pos
+	p.Color = color
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.Parent = parent or workspace
+	return p
+end
+local function label(p, text)
+	local g = Instance.new("BillboardGui", p)
+	g.Size = UDim2.fromOffset(200,50)
+	g.StudsOffset = Vector3.new(0,p.Size.Y/2+2,0)
+	g.MaxDistance = 150
+	local t = Instance.new("TextLabel", g)
+	t.Size = UDim2.fromScale(1,1)
+	t.BackgroundTransparency = 1
+	t.TextColor3 = Color3.new(1,1,1)
+	t.TextStrokeTransparency = 0
+	t.Font = Enum.Font.FredokaOne
+	t.TextScaled = true
+	t.Text = text
+	return t
+end
+local function sync(plr)
+	local d = data[plr]
+	if d then remote:FireClient(plr, "data", d, eventName, math.max(0, eventEnd-os.time())) end
+end
+local function say(text) remote:FireAllClients("msg", text) end
+
+part(Vector3.new(400,4,200), Vector3.new(0,-2,0), Color3.fromRGB(90,170,90))
+local spawnPad = Instance.new("SpawnLocation")
+spawnPad.Anchored = true
+spawnPad.Size = Vector3.new(12,1,12)
+spawnPad.Position = Vector3.new(0,0.5,0)
+spawnPad.Parent = workspace
+
+local function spawnEgg(i, pos, special)
+	local a = C.Arenas[i]
+	local size = special and 9 or math.random(3,6)
+	local egg = part(Vector3.new(size,size*1.3,size), pos or Vector3.new(math.random(-60,60), size*0.65, -100-i*160+math.random(-50,50)), a.color)
+	local mesh = Instance.new("SpecialMesh", egg)
+	mesh.MeshType = Enum.MeshType.Sphere
+	if special then egg.Material = Enum.Material.Neon end
+	local need = a.req*(1+(size-3)*0.15)
+	label(egg, (special and "Ovo Divino " or "Ovo ")..a.name.."\nVel. "..C.fmt(need))
+	local pr = Instance.new("ProximityPrompt", egg)
+	pr.ActionText = "Pegar"
+	pr.HoldDuration = 0.3
+	pr.MaxActivationDistance = size+8
+	if special then
+		task.delay(180, function()
+			if egg.Parent and pr.Enabled then egg:Destroy() end
+		end)
+	end
+	pr.Triggered:Connect(function(plr)
+		local d, ch = data[plr], plr.Character
+		if not d or not ch or carrying[plr] or d.speed &lt; need or not egg.Parent then return end
+		local head = ch:FindFirstChild("Head")
+		if not head then return end
+		pr.Enabled = false
+		egg.Anchored = false
+		egg.CanCollide = false
+		egg.Massless = true
+		egg.CFrame = head.CFrame*CFrame.new(0,size,0)
+		local w = Instance.new("WeldConstraint", egg)
+		w.Part0, w.Part1 = egg, head
+		carrying[plr] = {egg=egg, arena=i, special=special, since=os.clock(), nextThrow=os.clock()+1}
+		remote:FireClient(plr, "msg", "Os guardioes acordaram! Corra!")
+		if not special then task.delay(8, spawnEgg, i) end
+	end)
+end
+
+local function roll(i, special)
+	local total, weights = 0, {}
+	for r, rar in ipairs(C.Rarities) do
+		local w = rar.w*(r &gt; 1 and luck or 1)
+		if special and r &lt; 3 then w = 0 end
+		weights[r] = w
+		total = total+w
+	end
+	local x = math.random()*total
+	local rarity = 4
+	for r, w in ipairs(weights) do
+		x = x-w
+		if x &lt;= 0 then rarity = r break end
+	end
+	local mut = 0
+	for k = #C.Mutations, 1, -1 do
+		if math.random() &lt; C.Mutations[k].chance*luck then mut = k break end
+	end
+	return (i-1)*4+rarity, mut
+end
+
+local function give(plr, id, mut)
+	local d = data[plr]
+	if #d.pets &lt; 200 then
+		table.insert(d.pets, {id=id, mut=mut})
+	else
+		d.money = d.money+C.Pets[id].income*60
+	end
+	d.index[tostring(id)] = true
+	local p = C.Pets[id]
+	remote:FireClient(plr, "msg", "Novo pet: "..p.name..(mut &gt; 0 and " ("..C.Mutations[mut].name..")" or ""))
+	if p.rarity == 4 then say(plr.Name.." achou o secreto "..p.name.."!") end
+	sync(plr)
+end
+
+for i, a in ipairs(C.Arenas) do
+	local z = -100-i*160
+	part(Vector3.new(150,4,150), Vector3.new(0,-2,z), a.color:Lerp(Color3.new(0,0,0),0.3))
+	part(Vector3.new(30,4,12), Vector3.new(0,-2,z+80), Color3.fromRGB(120,120,120))
+	for _, x in ipairs({-18,18}) do part(Vector3.new(6,30,6), Vector3.new(x,15,z+78), a.color) end
+	local sign = part(Vector3.new(42,4,4), Vector3.new(0,31,z+78), a.color)
+	label(sign, i..". "..a.name.." - "..C.fmt(a.req))
+	for _ = 1, 16 do
+		local side = math.random() &lt; 0.5 and -1 or 1
+		local h = math.random(6,20)
+		part(Vector3.new(4,h,4), Vector3.new(side*math.random(64,72), h/2, z+math.random(-70,70)), a.color).Material = i &gt; 6 and Enum.Material.Neon or Enum.Material.Slate
+	end
+	for _ = 1, 8 do spawnEgg(i) end
+end
+part(Vector3.new(30,4,2100), Vector3.new(0,-2.1,-1100), Color3.fromRGB(120,120,120))
+
+local powers = {{"Lama",Color3.fromRGB(120,80,40),0.5,2.5},{"Choque",Color3.fromRGB(255,240,60),0,0.8},{"Rajada",Color3.fromRGB(230,230,255)},{"Gelo",Color3.fromRGB(120,220,255),0.3,1.8},{"Fogo",Color3.fromRGB(255,90,20)}}
+local looks = {Enum.Material.Grass,Enum.Material.Sandstone,Enum.Material.Ice,Enum.Material.Wood,Enum.Material.CrackedLava,Enum.Material.Metal,Enum.Material.Glass,Enum.Material.SmoothPlastic,Enum.Material.Neon,Enum.Material.Basalt,Enum.Material.Marble,Enum.Material.ForceField}
+local guards = {}
+local function walk(v) return math.min(120, 16+math.log10(math.max(16,v)/16)*8) end
+
+local function setSpeed(plr)
+	local d, ch = data[plr], plr.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not d or not hum then return end
+	local s = slowed[plr]
+	hum.WalkSpeed = walk(d.speed)*(s and os.clock() &lt; s.stop and s.mult or 1)
+end
+
+local function guardian(i, slot, spot)
+	local a = C.Arenas[i]
+	local model = Instance.new("Model", workspace)
+	local home = Vector3.new(spot.X, 5.5, -100-i*160+spot.Z)
+	local dark = a.color:Lerp(Color3.new(0,0,0), 0.35)
+	local power = powers[slot]
+	local function piece(size, off, color, shape, mat)
+		local p = part(size*0.55, home+off*0.55, color, model)
+		p.Shape = shape or Enum.PartType.Block
+		p.Material = mat or looks[i]
+		p.CanCollide = false
+		return p
+	end
+	local shape = ({Enum.PartType.Block, Enum.PartType.Ball, Enum.PartType.Cylinder})[i%3+1]
+	local torso = piece(Vector3.new(9,9,9), Vector3.zero, a.color, shape)
+	piece(Vector3.new(6,6,6), Vector3.new(0,7,0), dark, Enum.PartType.Ball)
+	for _, x in ipairs({-1,1}) do
+		piece(Vector3.new(1,1,1), Vector3.new(x*1.3,7.6,2.8), power[2], Enum.PartType.Ball, Enum.Material.Neon)
+		piece(Vector3.new(3,9,3), Vector3.new(x*6.5,0,0), dark)
+		piece(Vector3.new(3,5,3), Vector3.new(x*2.5,-7,0), dark)
+	end
+	piece(Vector3.new(2,2+i*0.3,2), Vector3.new(0,11,0), power[2], nil, Enum.Material.Neon)
+	model.PrimaryPart = torso
+	label(torso, C.Guardians[i].." - "..power[1]).Parent.StudsOffset = Vector3.new(0,8,0)
+	table.insert(guards, {model=model, arena=i, slot=slot, home=home, pos=home, speed=walk(a.req)*(0.78+slot*0.03), next=0})
+end
+local spots = {Vector3.new(-45,0,30), Vector3.new(45,0,30), Vector3.new(0,0,0), Vector3.new(-45,0,-45), Vector3.new(45,0,-45)}
+for i = 1, 12 do
+	for slot, spot in ipairs(spots) do guardian(i, slot, spot) end
+end
+
+local function throw(g, plr, root)
+	local power = powers[g.slot]
+	local aim = root.Position+root.AssemblyLinearVelocity*0.6
+	local ball = part(Vector3.one*3, g.pos, power[2])
+	ball.Shape, ball.Material = Enum.PartType.Ball, Enum.Material.Neon
+	ball.CanCollide, ball.CanTouch = false, false
+	TS:Create(ball, TweenInfo.new(0.6, Enum.EasingStyle.Linear), {Position=aim}):Play()
+	task.delay(0.6, function()
+		ball:Destroy()
+		local ch = plr.Character
+		local r = ch and ch:FindFirstChild("HumanoidRootPart")
+		local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+		if not carrying[plr] or not r or not hum or (r.Position-aim).Magnitude &gt; 7 then return end
+		if g.slot == 3 then
+			local z = math.max(r.Position.Z-12, -170-g.arena*160)
+			ch:PivotTo(r.CFrame+Vector3.new(0,0,z-r.Position.Z))
+		elseif g.slot == 5 then
+			hum:TakeDamage(15)
+		else
+			slowed[plr] = {mult=power[3], stop=os.clock()+power[4]}
+			setSpeed(plr)
+			task.delay(power[4]+0.1, setSpeed, plr)
+		end
+		remote:FireClient(plr, "msg", power[1].." te acertou!")
+	end)
+end
+
+game:GetService("RunService").Heartbeat:Connect(function(dt)
+	local targets = {}
+	for plr, c in pairs(carrying) do
+		local root = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+		if root and root.Position.Z &lt; -25-c.arena*160 then
+			targets[c.arena] = targets[c.arena] or {}
+			targets[c.arena][plr] = root
+		end
+	end
+	for _, g in ipairs(guards) do
+		local best, who, dist = nil, nil, math.huge
+		for plr, root in pairs(targets[g.arena] or {}) do
+			local m = ((root.Position-g.pos)*Vector3.new(1,0,1)).Magnitude
+			if carrying[plr] and m &lt; dist then best, who, dist = root, plr, m end
+		end
+		local goal = best and Vector3.new(best.Position.X, g.home.Y, best.Position.Z) or g.home
+		local gap = goal-g.pos
+		if gap.Magnitude &gt; 0.5 then
+			g.pos = g.pos+gap.Unit*math.min(gap.Magnitude, (best and g.speed or 14)*dt)
+			g.model:PivotTo(CFrame.lookAt(g.pos, g.pos-gap)*CFrame.new(0, math.abs(math.sin(os.clock()*10))*0.6, 0))
+		end
+		local c = who and carrying[who]
+		if c then
+			local now = os.clock()
+			if dist &lt; 5 and now-c.since &gt; 1 then
+				c.egg:Destroy()
+				carrying[who] = nil
+				remote:FireClient(who, "msg", "O guardiao pegou seu ovo!")
+			elseif dist &lt; 70 and now &gt; g.next and now &gt; (c.nextThrow or 0) then
+				g.next, c.nextThrow = now+7, now+1.6
+				throw(g, who, best)
+			end
+		end
+	end
+end)
+
+local function makeBase(plr)
+	local slot = 1
+	while bases[slot] do slot = slot+1 end
+	bases[slot] = plr
+	local col = (slot-1)%4
+	local origin = Vector3.new((col &lt; 2 and col-3 or col)*45, 0, slot &gt; 4 and 65 or 30)
+	local folder = Instance.new("Folder", workspace)
+	local floor = part(Vector3.new(36,1,30), origin+Vector3.new(0,0.5,0), Color3.fromRGB(200,190,170), folder)
+	label(floor, "Base de "..plr.Name)
+	local belt = part(Vector3.new(24,1,5), origin+Vector3.new(0,1.5,8), Color3.fromRGB(50,50,50), folder)
+	local drop = part(Vector3.new(6,0.5,6), origin+Vector3.new(-14,1.3,8), Color3.fromRGB(80,255,120), folder)
+	label(drop, "Entregar ovo")
+	drop.Touched:Connect(function(hit)
+		local c = carrying[plr]
+		if not c or Players:GetPlayerFromCharacter(hit.Parent) ~= plr then return end
+		carrying[plr] = nil
+		local egg = c.egg
+		for _, w in ipairs(egg:GetChildren()) do
+			if w:IsA("WeldConstraint") or w:IsA("BillboardGui") then w:Destroy() end
+		end
+		egg.Anchored = true
+		egg.CFrame = CFrame.new(belt.Position+Vector3.new(-10,3,0))
+		local t = math.max(2, 10-data[plr].belt)
+		local tw = TS:Create(egg, TweenInfo.new(t, Enum.EasingStyle.Linear), {Position=belt.Position+Vector3.new(10,3,0)})
+		tw.Completed:Connect(function()
+			egg:Destroy()
+			if not data[plr] then return end
+			give(plr, roll(c.arena, c.special))
+			if math.random() &lt; 0.03*luck then give(plr, 48+c.arena, 0) end
+		end)
+		tw:Play()
+	end)
+	return folder, origin
+end
+
+local folders = {}
+local function join(plr)
+	local d = {money=0, speed=16, belt=0, pets={}, index={}}
+	local ok, saved = false, nil
+	if okStore then ok, saved = pcall(store.GetAsync, store, plr.UserId) end
+	if ok and saved then for k, v in pairs(saved) do d[k] = v end end
+	if not plr.Parent then return end
+	loaded[plr] = ok
+	data[plr] = d
+	local folder, origin = makeBase(plr)
+	folders[plr] = folder
+	plr.CharacterAdded:Connect(function(ch)
+		if carrying[plr] then carrying[plr].egg:Destroy() carrying[plr] = nil end
+		task.wait(0.2)
+		ch:PivotTo(CFrame.new(origin+Vector3.new(0,5,-8)))
+	end)
+	if plr.Character then plr.Character:PivotTo(CFrame.new(origin+Vector3.new(0,5,-8))) end
+	if not ok then remote:FireClient(plr, "msg", "Dados indisponiveis: progresso nao sera salvo") end
+	sync(plr)
+end
+local function save(plr)
+	if not (loaded[plr] and data[plr]) then return end
+	local snapshot = data[plr]
+	for try = 1, 3 do
+		if pcall(store.SetAsync, store, plr.UserId, snapshot) then return end
+		task.wait(try*2)
+	end
+end
+Players.PlayerAdded:Connect(join)
+for _, p in ipairs(Players:GetPlayers()) do task.spawn(join, p) end
+Players.PlayerRemoving:Connect(function(plr)
+	save(plr)
+	if carrying[plr] then carrying[plr].egg:Destroy() end
+	if folders[plr] then folders[plr]:Destroy() end
+	for k, v in pairs(bases) do if v == plr then bases[k] = nil end end
+	data[plr], loaded[plr], carrying[plr], folders[plr], slowed[plr] = nil, nil, nil, nil, nil
+end)
+game:BindToClose(function()
+	local pending = 0
+	for p in pairs(data) do
+		pending = pending+1
+		task.spawn(function() save(p) pending = pending-1 end)
+	end
+	while pending &gt; 0 do task.wait() end
+end)
+
+local events = {{"Chuva de Sorte",3,1},{"Dinheiro em Dobro",1,2},{"Hora Divina",5,1}}
+local function startEvent(k, dur)
+	local e = events[k]
+	if not e then return end
+	eventName, luck, moneyMult, eventEnd = e[1], e[2], e[3], os.time()+dur
+	say("EVENTO: "..eventName)
+	if k == 3 then
+		local i = math.random(12)
+		spawnEgg(i, nil, true)
+		say("Ovo Divino apareceu na arena "..C.Arenas[i].name)
+	end
+	for p in pairs(data) do sync(p) end
+end
+
+local function find(name)
+	for p in pairs(data) do
+		if p.Name:lower() == tostring(name):lower() then return p end
+	end
+end
+local function admin(plr, cmd, target, value)
+	if not table.find(C.Admins, plr.UserId) then return end
+	local t = find(target) or plr
+	local n = tonumber(value)
+	if n and (n ~= n or n &lt; 0 or n &gt; 1e18) then return end
+	local d = data[t]
+	if cmd == "money" and n then d.money = n
+	elseif cmd == "speed" and n then d.speed = math.max(16,n)
+	elseif cmd == "pet" and n and C.Pets[n] then give(t, n, 0)
+	elseif cmd == "clear" then d.pets = {}
+	elseif cmd == "egg" and n and C.Arenas[n] then spawnEgg(n, nil, true) say("Ovo Divino na arena "..C.Arenas[n].name)
+	elseif cmd == "event" and n then startEvent(n, 120)
+	elseif cmd == "tp" and n and C.Arenas[n] and t.Character then d.speed = math.max(d.speed, C.Arenas[n].req) t.Character:PivotTo(CFrame.new(0,5,-40-n*160))
+	elseif cmd == "say" then
+		local text = tostring(value):sub(1,150)
+		local ok, filtered = pcall(function() return game:GetService("TextService"):FilterStringAsync(text, plr.UserId):GetNonChatStringForBroadcastAsync() end)
+		if ok and not pcall(MS.PublishAsync, MS, "aviso", filtered) then say(filtered) end
+	end
+	sync(t)
+end
+pcall(MS.SubscribeAsync, MS, "aviso", function(m) say(m.Data) end)
+
+remote.OnServerEvent:Connect(function(plr, action, a, b, c)
+	local d = data[plr]
+	if not d then return end
+	if action == "buySpeed" then
+		local cost = math.floor(d.speed*5)
+		if d.money &gt;= cost then
+			d.money = d.money-cost
+			d.speed = math.floor(d.speed*1.25)+1
+		end
+	elseif action == "buyBelt" then
+		local cost = 500*8^d.belt
+		if d.belt &lt; 8 and d.money &gt;= cost then
+			d.money = d.money-cost
+			d.belt = d.belt+1
+		end
+	elseif action == "sell" and type(a) == "number" then
+		local pet = d.pets[a]
+		if pet and #d.pets &gt; 1 then
+			d.money = d.money+C.Pets[pet.id].income*60
+			table.remove(d.pets, a)
+		end
+	elseif action == "admin" then
+		admin(plr, a, b, c)
+		return
+	elseif action ~= "ready" then
+		return
+	end
+	sync(plr)
+end)
+
+local tick_ = 0
+while true do
+	task.wait(1)
+	tick_ = tick_+1
+	if eventName ~= "" and os.time() &gt;= eventEnd then
+		eventName, luck, moneyMult = "", 1, 1
+		say("Evento encerrado")
+	end
+	if tick_%300 == 0 then startEvent(math.random(#events), 90) end
+	for plr, d in pairs(data) do
+		local inc = 2
+		for _, pet in ipairs(d.pets) do
+			local mu = C.Mutations[pet.mut]
+			inc = inc+C.Pets[pet.id].income*(mu and mu.mult or 1)
+		end
+		d.money = d.money+inc*moneyMult
+		local ch = plr.Character
+		local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if hum and root then
+			setSpeed(plr)
+			for i = 12, 1, -1 do
+				if root.Position.Z &lt; -25-i*160 and d.speed &lt; C.Arenas[i].req then
+					ch:PivotTo(CFrame.new(0,5,-25-(i-1)*160))
+					remote:FireClient(plr, "msg", "Precisa de "..C.fmt(C.Arenas[i].req).." de velocidade")
+				end
+			end
+		end
+		sync(plr)
+		if tick_%90 == 0 then task.spawn(save, plr) end
+	end
+end
+</ProtectedString></Properties></Item></Item><Item class="StarterPlayer"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="StarterPlayerScripts"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="LocalScript"><Properties><string name="Name">Interface</string><ProtectedString name="Source">local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
+local C = require(RS:WaitForChild("Config"))
+local net = RS:WaitForChild("Net")
+local plr = Players.LocalPlayer
+local gui = Instance.new("ScreenGui", plr:WaitForChild("PlayerGui"))
+gui.ResetOnSpawn = false
+local data
+
+local function make(class, parent, props)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	if o:IsA("GuiObject") then
+		Instance.new("UICorner", o)
+	end
+	o.Parent = parent
+	return o
+end
+local function text(class, parent, t, pos, size, color)
+	return make(class, parent, {Text=t, Position=pos, Size=size, BackgroundColor3=color or Color3.fromRGB(35,30,55), TextColor3=Color3.new(1,1,1), Font=Enum.Font.FredokaOne, TextScaled=true})
+end
+local hud = text("TextLabel", gui, "", UDim2.fromScale(0.25,0.01), UDim2.fromScale(0.5,0.07))
+local note = text("TextLabel", gui, "", UDim2.fromScale(0.2,0.1), UDim2.fromScale(0.6,0.07), Color3.fromRGB(230,120,30))
+note.Visible = false
+local function button(t, i, color, fn)
+	local b = text("TextButton", gui, t, UDim2.new(0.01,0,0.25+i*0.1,0), UDim2.fromScale(0.16,0.08), color)
+	b.Activated:Connect(fn)
+	return b
+end
+local function window(title)
+	local f = make("Frame", gui, {Position=UDim2.fromScale(0.2,0.2), Size=UDim2.fromScale(0.6,0.68), BackgroundColor3=Color3.fromRGB(25,20,40), Visible=false})
+	text("TextLabel", f, title, UDim2.fromScale(0,0), UDim2.fromScale(1,0.1))
+	local s = make("ScrollingFrame", f, {Position=UDim2.fromScale(0.02,0.12), Size=UDim2.fromScale(0.96,0.86), BackgroundTransparency=1, AutomaticCanvasSize=Enum.AutomaticSize.Y, CanvasSize=UDim2.new()})
+	make("UIGridLayout", s, {CellSize=UDim2.fromOffset(110,130), SortOrder=Enum.SortOrder.LayoutOrder})
+	return f, s
+end
+local index, indexList = window("Index")
+local inv, invList = window("Pets (toque para vender)")
+local shop, shopList = window("Loja Robux (em breve)")
+for _, n in ipairs({"Sorte 2x","Sorte 3x","Sorte 4x","Sorte 5x","Sorte 6x","Sorte 7x","Sorte 8x","Dinheiro 2x","Esteira VIP","Pacote Divino"}) do
+	text("TextButton", shopList, n.."\nEm breve", UDim2.new(), UDim2.new(), Color3.fromRGB(60,140,80))
+end
+local function card(parent, id, mut, known, order)
+	local p = C.Pets[id]
+	local f = make("TextButton", parent, {Text="", LayoutOrder=order, BackgroundColor3=Color3.fromRGB(50,45,75)})
+	local v = make("ViewportFrame", f, {Size=UDim2.fromScale(1,0.6), BackgroundTransparency=1, Ambient=Color3.new(1,1,1)})
+	if known then
+		C.model(id, mut).Parent = v
+		local cam = make("Camera", v, {CFrame=CFrame.lookAt(Vector3.new(2,3,-10), Vector3.new(0,1.5,0)), FieldOfView=40})
+		v.CurrentCamera = cam
+	end
+	local r = C.Rarities[p.rarity]
+	local info = (known and p.name or "???").."\n"..r.n.." "..(r.w &gt; 0 and r.w.."%" or "drop").."\nVel. "..C.fmt(C.Arenas[p.arena].req).."\nVenda "..C.fmt(p.income*60)
+	text("TextLabel", f, info, UDim2.fromScale(0,0.6), UDim2.fromScale(1,0.4))
+	return f
+end
+local function clear(list)
+	for _, c in ipairs(list:GetChildren()) do
+		if c:IsA("GuiObject") then c:Destroy() end
+	end
+end
+local function drawIndex()
+	clear(indexList)
+	local n = 0
+	for id in ipairs(C.Pets) do
+		local known = data.index[tostring(id)]
+		if known then n = n+1 end
+		card(indexList, id, 0, known, id)
+	end
+	index:FindFirstChildOfClass("TextLabel").Text = "Index "..n.."/"..#C.Pets.." ("..math.floor(n/#C.Pets*100).."%)"
+end
+local function drawInv()
+	clear(invList)
+	for k, pet in ipairs(data.pets) do
+		card(invList, pet.id, pet.mut, true, k).Activated:Connect(function()
+			net:FireServer("sell", k)
+			task.wait(0.3)
+			drawInv()
+		end)
+	end
+end
+local function toggle(f, draw)
+	local open = not f.Visible
+	index.Visible, inv.Visible, shop.Visible = false, false, false
+	if open and data and draw then draw() end
+	f.Visible = open
+end
+local speedBtn = button("Velocidade", 0, Color3.fromRGB(40,130,230), function() net:FireServer("buySpeed") end)
+local beltBtn = button("Esteira", 1, Color3.fromRGB(200,100,40), function() net:FireServer("buyBelt") end)
+button("Index", 2, Color3.fromRGB(130,70,200), function() toggle(index, drawIndex) end)
+button("Pets", 3, Color3.fromRGB(40,160,110), function() toggle(inv, drawInv) end)
+button("Loja", 4, Color3.fromRGB(60,140,80), function() toggle(shop) end)
+
+local panel = make("Frame", gui, {Position=UDim2.fromScale(0.62,0.18), Size=UDim2.fromScale(0.36,0.75), BackgroundColor3=Color3.fromRGB(50,15,25), Visible=false, ZIndex=5})
+text("TextLabel", panel, "Admin - "..C.AdminName, UDim2.fromScale(0,0), UDim2.fromScale(1,0.08))
+local who = text("TextBox", panel, "", UDim2.fromScale(0.05,0.1), UDim2.fromScale(0.9,0.09))
+who.PlaceholderText = "Jogador"
+local val = text("TextBox", panel, "", UDim2.fromScale(0.05,0.21), UDim2.fromScale(0.9,0.09))
+val.PlaceholderText = "Valor / numero / aviso"
+local cmds = {{"money","Dinheiro"},{"speed","Velocidade"},{"pet","Dar pet 1-60"},{"clear","Limpar pets"},{"egg","Ovo divino 1-12"},{"event","Evento 1-3"},{"tp","Arena 1-12"},{"say","Aviso global"}}
+for i, c in ipairs(cmds) do
+	local b = text("TextButton", panel, c[2], UDim2.fromScale((i-1)%2*0.47+0.05, 0.34+math.floor((i-1)/2)*0.16), UDim2.fromScale(0.43,0.12), Color3.fromRGB(150,40,60))
+	b.Activated:Connect(function() net:FireServer("admin", c[1], who.Text, val.Text) end)
+end
+local isAdmin = table.find(C.Admins, plr.UserId) ~= nil
+UIS.InputBegan:Connect(function(input)
+	if input.KeyCode == Enum.KeyCode.F3 and isAdmin then panel.Visible = not panel.Visible end
+end)
+if isAdmin and UIS.TouchEnabled then
+	button("Admin", 5, Color3.fromRGB(150,40,60), function() panel.Visible = not panel.Visible end)
+end
+
+local stamp = 0
+net.OnClientEvent:Connect(function(kind, a, ev, left)
+	if kind == "data" then
+		data = a
+		hud.Text = "$ "..C.fmt(a.money).."   Vel. "..C.fmt(a.speed)..(ev ~= "" and "   "..ev.." "..left.."s" or "")
+		speedBtn.Text = "Velocidade\n$"..C.fmt(a.speed*5)
+		beltBtn.Text = a.belt &lt; 8 and "Esteira\n$"..C.fmt(500*8^a.belt) or "Esteira MAX"
+	else
+		stamp = stamp+1
+		local mine = stamp
+		note.Text, note.Visible = a, true
+		pcall(function() game:GetService("StarterGui"):SetCore("ChatMakeSystemMessage", {Text=a}) end)
+		local chat = game:GetService("TextChatService"):FindFirstChild("TextChannels")
+		if chat and chat:FindFirstChild("RBXGeneral") then chat.RBXGeneral:DisplaySystemMessage(a) end
+		task.delay(4, function() if mine == stamp then note.Visible = false end end)
+	end
+end)
+net:FireServer("ready")
+</ProtectedString></Properties></Item></Item></Item></roblox>
